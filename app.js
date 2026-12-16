@@ -2,7 +2,59 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 let state={produk:[],transaksi:[],cart:[],activeTrx:null};
 const money=n=>'Rp'+Number(n||0).toLocaleString('id-ID');
 const dateText=s=>new Date(s).toLocaleString('id-ID',{dateStyle:'medium',timeStyle:'short'});
-async function api(url,options={}){const r=await fetch(url,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});let data=await r.json();if(!r.ok)throw Error(data.error||'Terjadi kesalahan.');return data}
+
+// Penyimpanan lokal: cocok untuk GitHub Pages yang tidak menjalankan backend Python.
+// Data tersimpan di browser/perangkat yang sama melalui localStorage.
+const STORAGE_KEY='risolku_data_v1';
+const DATA_AWAL=[
+ {nama:'Risol Sayur',harga:4000,stok:25},{nama:'Coklat Lumer',harga:5000,stok:18},
+ {nama:'Matcha Lumer',harga:5000,stok:12},{nama:'Tuna Jagung',harga:5000,stok:15},
+ {nama:'Pizza',harga:5000,stok:15},{nama:'Mayo Sosis',harga:6000,stok:18},
+ {nama:'Coklat Keju',harga:6000,stok:15},{nama:'Oreo',harga:7000,stok:14},
+ {nama:'Oreo Tiramisu',harga:7000,stok:12},{nama:'Abon Sapi',harga:7000,stok:12},
+ {nama:'Taro',harga:7000,stok:15},{nama:'Red Velvet',harga:7000,stok:15}
+];
+function makeId(){return (window.crypto&&crypto.randomUUID)?crypto.randomUUID():'id-'+Date.now()+'-'+Math.random().toString(16).slice(2)}
+function loadLocalData(){
+ try{const raw=localStorage.getItem(STORAGE_KEY);if(raw){const d=JSON.parse(raw);if(Array.isArray(d.produk)&&Array.isArray(d.transaksi))return d}}
+ catch(e){console.warn('Data lokal tidak dapat dibaca:',e)}
+ const d={produk:DATA_AWAL.map(p=>({...p,id:makeId()})),transaksi:[]};saveLocalData(d);return d;
+}
+function saveLocalData(d){localStorage.setItem(STORAGE_KEY,JSON.stringify(d));}
+async function api(url,options={}){
+ const method=(options.method||'GET').toUpperCase();let d=loadLocalData();
+ let body={};try{body=options.body?JSON.parse(options.body):{}}catch(e){throw Error('Data yang dikirim tidak valid.')}
+ if(method==='GET'&&url==='/api/data')return d;
+ if(method!=='POST')throw Error('Permintaan tidak didukung.');
+ if(url==='/api/products'){
+  const nama=String(body.nama||'').trim(),harga=Number(body.harga),stok=Number(body.stok);
+  if(!nama||!Number.isInteger(harga)||harga<=0||!Number.isInteger(stok)||stok<0)throw Error('Nama wajib diisi, harga harus lebih dari 0, dan stok tidak boleh negatif.');
+  if(d.produk.some(p=>p.nama.toLowerCase()===nama.toLowerCase()))throw Error('Nama produk sudah terdaftar.');
+  const p={id:makeId(),nama,harga,stok};d.produk.push(p);saveLocalData(d);return p;
+ }
+ if(url.startsWith('/api/products/')){
+  const id=decodeURIComponent(url.split('/').pop()),p=d.produk.find(x=>x.id===id);if(!p)throw Error('Produk tidak ditemukan.');
+  if(body.action==='delete'){d.produk=d.produk.filter(x=>x.id!==id);saveLocalData(d);return {message:'Produk dihapus.'};}
+  const nama=String(body.nama??p.nama).trim(),harga=Number(body.harga??p.harga),stok=Number(body.stok??p.stok);
+  if(!nama||!Number.isInteger(harga)||harga<=0||!Number.isInteger(stok)||stok<0)throw Error('Periksa kembali nama, harga, dan stok.');
+  if(d.produk.some(x=>x.id!==id&&x.nama.toLowerCase()===nama.toLowerCase()))throw Error('Nama produk sudah digunakan.');
+  Object.assign(p,{nama,harga,stok});saveLocalData(d);return p;
+ }
+ if(url==='/api/stock'){
+  const p=d.produk.find(x=>x.id===body.id),jumlah=Number(body.jumlah);if(!p)throw Error('Produk tidak ditemukan.');
+  if(!Number.isInteger(jumlah)||jumlah<=0)throw Error('Jumlah stok harus berupa bilangan bulat lebih dari 0.');
+  p.stok+=jumlah;saveLocalData(d);return p;
+ }
+ if(url==='/api/transactions'){
+  if(!Array.isArray(body.items)||!body.items.length)throw Error('Keranjang masih kosong.');
+  const bayar=Number(body.bayar);let total=0,cart=[];
+  for(const it of body.items){const p=d.produk.find(x=>x.id===it.id),qty=Number(it.jumlah);if(!p||!Number.isInteger(qty)||qty<=0)throw Error('Produk atau jumlah pembelian tidak valid.');if(qty>p.stok)throw Error(`Stok ${p.nama} tidak mencukupi. Tersedia ${p.stok} buah.`);const subtotal=p.harga*qty;total+=subtotal;cart.push({id:p.id,nama:p.nama,harga:p.harga,jumlah:qty,subtotal});}
+  if(!Number.isFinite(bayar)||bayar<total)throw Error('Uang pembayaran kurang dari total belanja.');
+  cart.forEach(it=>{const p=d.produk.find(x=>x.id===it.id);p.stok-=it.jumlah;});
+  const trx={id:makeId(),tanggal:new Date().toISOString(),barang:cart,total,bayar,kembalian:bayar-total};d.transaksi.push(trx);saveLocalData(d);return trx;
+ }
+ throw Error('Fitur tidak ditemukan.');
+}
 async function refresh(){const d=await api('/api/data');state.produk=d.produk;state.transaksi=d.transaksi;renderAll()}
 function toast(msg,error=false){const t=$('#toast');t.textContent=msg;t.className='toast show'+(error?' error':'');clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.className='toast',2800)}
 function showPage(name){$$('.page').forEach(x=>x.classList.toggle('active',x.id==='page-'+name));$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.page===name));const titles={dashboard:'Dashboard',products:'Produk & Stok',sales:'Transaksi Penjualan',history:'Riwayat Transaksi',reports:'Laporan Penjualan'};$('#pageTitle').textContent=titles[name];$('#sidebar').classList.remove('open');if(name==='sales')renderSales();if(name==='reports')renderReports()}
